@@ -1,0 +1,146 @@
+/* Family Call — Web Parent (Phase 1): config + small utilities.
+   Protocol mirrors the Android parent app (premium v3.0 tree):
+   Api.kt / Config.kt / HubService.kt / OnlineLicense.kt. */
+'use strict';
+
+const FC = {
+  /* Call server base. Default = TEST server (Phase 1 rule: production
+     untouched). The Phase-2 shell may override via window.FC_SERVER_BASE
+     or localStorage 'fc_server_base'. */
+  serverBase: (window.FC_SERVER_BASE ||
+    localStorage.getItem('fc_server_base') ||
+    'https://parent-monitor-server-test.onrender.com').replace(/\/+$/, ''),
+  licenseApi: 'https://crdigitalnetwork.com/fc-license/api.php',
+  contactUrl: 'https://crdigitalnetwork.com/contact',       // Config.kt LICENSE_CONTACT_URL
+  whatsappNumber: '8801713439594',                          // Config.kt SUPPORT_WHATSAPP_NUMBER
+  clientVersion: 'web-1.0',
+  versionCode: 1,
+  demo: new URLSearchParams(location.search).get('demo') === '1'
+};
+FC.wsBase = FC.serverBase.replace(/^http/, 'ws');
+
+/* ---- persistent local state (the shell will own these in Phase 2) ---- */
+const store = {
+  get token() { return localStorage.getItem('fc_token') || ''; },
+  set token(v) { v ? localStorage.setItem('fc_token', v) : localStorage.removeItem('fc_token'); },
+  get parentName() { return localStorage.getItem('fc_parent_name') || ''; },
+  set parentName(v) { localStorage.setItem('fc_parent_name', v || ''); },
+  get parentPhone() { return localStorage.getItem('fc_parent_phone') || ''; },
+  set parentPhone(v) { localStorage.setItem('fc_parent_phone', v || ''); }
+};
+
+/* Device ID for the license panel. On Android it is derived from
+   ANDROID_ID (LicenseCore.deviceCode) — a web page cannot read that.
+   Phase 2: the shell injects window.FC_DEVICE_ID before load.
+   Phase 1 fallback: a persistent locally generated code, same display
+   format (PC-XXXX-XXXX), so the license flow can be reviewed. */
+function deviceId() {
+  if (window.FC_DEVICE_ID) return window.FC_DEVICE_ID;
+  let d = localStorage.getItem('fc_device_id');
+  if (!d) {
+    const alpha = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // Crockford-ish, as the app
+    const pick = n => Array.from({ length: n }, () =>
+      alpha[Math.floor(Math.random() * alpha.length)]).join('');
+    d = 'PC-' + pick(4) + '-' + pick(4);
+    localStorage.setItem('fc_device_id', d);
+  }
+  return d;
+}
+
+/* ---- tiny DOM helpers ---- */
+const $app = () => document.getElementById('app');
+function el(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+let toastTimer = null;
+function toast(msg, ms = 2600) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function fmtDateTime(ms) {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleString('en-GB',
+      { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true });
+  } catch (e) { return ''; }
+}
+function fmtDay(ms) {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleDateString('en-GB',
+      { day: '2-digit', month: 'short', year: 'numeric' });
+  } catch (e) { return ''; }
+}
+function fmtClock(ms) {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleTimeString('en-GB',
+      { hour: '2-digit', minute: '2-digit', hour12: true });
+  } catch (e) { return ''; }
+}
+/* ts on the wire may be epoch millis or an ISO string (Api.kt parseTsMs). */
+function parseTs(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') {
+    const n = Number(v);
+    if (!Number.isNaN(n) && v.trim() !== '') return n;
+    const p = Date.parse(v);
+    return Number.isNaN(p) ? 0 : p;
+  }
+  return 0;
+}
+function timeLeftText(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return d + (d === 1 ? ' day ' : ' days ') + h + 'h left';
+  if (h > 0) return h + 'h ' + m + 'm left';
+  return m + 'm left';
+}
+/* Clipboard with a legacy fallback (WebViews/headless may deny the
+   async API without focus). Returns true on success. */
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+      document.body.appendChild(ta);
+      ta.focus(); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (e2) { return false; }
+  }
+}
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+/* Shell handoff (Phase 2): native surfaces (calls, Listen, Camera,
+   Screen) are opened by the shell. The web layer marks them with
+   data-shell attributes and calls this; without a shell it explains. */
+function shellHandoff(action, payload) {
+  if (window.FC_SHELL && typeof window.FC_SHELL.open === 'function') {
+    window.FC_SHELL.open(action, payload || {});
+    return;
+  }
+  toast('Opens in the app');
+}
+if (FC.demo) {
+  const b = document.createElement('div');
+  b.className = 'demo-badge'; b.textContent = 'DEMO';
+  document.addEventListener('DOMContentLoaded', () => document.body.appendChild(b));
+}

@@ -533,7 +533,7 @@ function clearRepushes(p) {
   }
 }
 // Wake ladder timers (see WAKE_LADDER_MS): extra wake pushes at the
-// LADDER_REPUSH_AT_MS marks of a listen/camera pending that outlived
+// LADDER_REPUSH_AT_MS marks of a listen/camera/screen pending that outlived
 // its first wait. Armed relative to the pending's creation time;
 // marks already past are skipped. fire() re-validates registration,
 // exactly like the in-window repushes.
@@ -578,7 +578,7 @@ function pendWakeRequest(parentWs, child, kind, extra) {
   if (p.logEntry) p.logEntry.wait = 'waiting';
   p.timer = setTimeout(() => {
     if (wakePendings.get(key) !== p) return; // replaced or flushed
-    // Wake ladder (listen/camera only — see WAKE_LADDER_MS): the
+    // Wake ladder (listen/camera/screen only — see WAKE_LADDER_MS): the
     // first wait timed out with the child still gone. Do not fail the
     // parent yet: keep the request held for the rest of the ladder
     // window, with extra wake pushes at the +2 min / +5 min marks.
@@ -587,7 +587,7 @@ function pendWakeRequest(parentWs, child, kind, extra) {
     // waiting screen connects late instead of erroring. Only ladder
     // expiry sends the classic offline failure. Calls are excluded:
     // they keep the single-window timeout below.
-    if ((kind === 'listen' || kind === 'camera') && !p.ladder) {
+    if ((kind === 'listen' || kind === 'camera' || kind === 'screen') && !p.ladder) {
       p.ladder = true;
       if (p.logEntry && p.logEntry.wait === 'waiting') p.logEntry.wait = 'ladder';
       clearRepushes(p);
@@ -647,6 +647,7 @@ function flushWakePendings(child) {
     }
     if (p.kind === 'listen') startListenSession(p.parentWs, fresh, cws);
     else if (p.kind === 'camera') startCameraSession(p.parentWs, fresh, cws, p.facing);
+    else if (p.kind === 'screen') startScreenSession(p.parentWs, fresh, cws);
     else if (p.kind === 'call') {
       const s = startCallSession(p.parentWs, fresh, cws, p.media);
       sendWs(p.parentWs, { type: 'call_ringing', sessionId: s.id, childId: p.childId });
@@ -1209,6 +1210,13 @@ function startCameraSession(parentWs, child, cws, facing) {
   armDeafWatch(s, cws, 'camera', facing);
   return s;
 }
+function startScreenSession(parentWs, child, cws) {
+  const s = createSession({ kind: 'screen', parentId: parentWs.parentId, childId: child.id, parentWs, childWs: cws, initiatorRole: 'parent' });
+  sendWs(cws, { type: 'screen_start', sessionId: s.id, parentId: parentWs.parentId });
+  sendWs(parentWs, { type: 'screen_started', sessionId: s.id, childId: child.id });
+  armDeafWatch(s, cws, 'screen', undefined);
+  return s;
+}
 function startCallSession(parentWs, child, cws, media) {
   const s = createSession({ kind: 'call', state: 'ringing', media, parentId: parentWs.parentId, childId: child.id, parentWs, childWs: cws, initiatorRole: 'parent' });
   armRingTimer(s);
@@ -1483,6 +1491,21 @@ const server = http.createServer(async (req, res) => {
         // ("firestore-chunks", see media-store.js).
         mediaBackend: MEDIA_BACKEND,
       });
+    }
+
+    // ---- web parent (static, TEST staging only)
+    // NOTE: TEST serves this token-less; production will gate it behind
+    // the app-shell handshake (per NOTE-2026-12-02-WEB-PARENT-AND-SCREEN.md).
+    if ((p === '/web' || p.startsWith('/web/')) && req.method === 'GET') {
+      const WEB_DIR = path.join(__dirname, 'web');
+      const WEB_MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json; charset=utf-8' };
+      const rel = (p === '/web' || p === '/web/') ? 'index.html' : decodeURIComponent(p.slice('/web/'.length));
+      const filePath = path.resolve(WEB_DIR, rel);
+      if (filePath !== WEB_DIR && !filePath.startsWith(WEB_DIR + path.sep)) return json(res, 404, { error: 'not found' });
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return json(res, 404, { error: 'not found' });
+      const bytes = fs.readFileSync(filePath);
+      res.writeHead(200, { 'Content-Type': WEB_MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream', 'Content-Length': bytes.length });
+      return res.end(bytes);
     }
 
     // ---- child APK download (public; the file lives next to server.js)
@@ -2326,7 +2349,7 @@ wss.on('connection', (ws, req) => {
 
     // ---- parent gives up on a held wake-and-wait request (silent)
     if (m.type === 'wake_cancel' && ws.role === 'parent') {
-      if (m.kind === 'listen' || m.kind === 'camera' || m.kind === 'call') {
+      if (m.kind === 'listen' || m.kind === 'camera' || m.kind === 'screen' || m.kind === 'call') {
         dropWakePending(pendingKey(ws.parentId, String(m.childId || ''), m.kind));
       }
       return;
@@ -2414,6 +2437,54 @@ wss.on('connection', (ws, req) => {
       archiveSession(s);
       const other = ws === s.parentWs ? s.childWs : s.parentWs;
       sendWs(other, { type: 'camera_stop', sessionId: s.id });
+      return;
+    }
+
+    // ---- screen session: parent views the child's screen (WebRTC
+    //      screen share); same control gate and wake flow as camera.
+    if (m.type === 'screen_start') {
+      if (ws.role !== 'parent') {
+        return sendWs(ws, { type: 'screen_error', childId: String(m.childId || ''), reason: 'forbidden' });
+      }
+      const childId = String(m.childId || '');
+      const child = data.children.find(c => c.id === childId);
+      if (!child) return sendWs(ws, { type: 'screen_error', childId, reason: 'not_found' });
+      if (child.parentId !== ws.parentId) return sendWs(ws, { type: 'screen_error', childId, reason: 'forbidden' });
+      replaceOwnMonitoringSessions(ws.parentId, childId);
+      const cws = liveChildren.get(childId);
+      if (!cws || cws.readyState !== 1 || reapStaleChildSocket(childId)) {
+        if (partyBusy(ws.parentId, childId)) return sendWs(ws, { type: 'screen_error', childId, reason: 'busy' });
+        const entry = attemptWake('child', child, 'screen');
+        pendWakeRequest(ws, child, 'screen', { logEntry: entry });
+        return;
+      }
+      if (partyBusy(ws.parentId, childId)) return sendWs(ws, { type: 'screen_error', childId, reason: 'busy' });
+      startScreenSession(ws, child, cws);
+      return;
+    }
+    if (m.type === 'screen_ready' && ws.role === 'child') {
+      const s = sessions.get(m.sessionId);
+      if (!s || s.kind !== 'screen' || ws !== s.childWs) return;
+      sendWs(s.parentWs, { type: 'screen_ready', sessionId: s.id });
+      return;
+    }
+    if (m.type === 'screen_stop') {
+      const s = sessions.get(m.sessionId);
+      if (!s || s.kind !== 'screen') return;
+      if (ws !== s.parentWs && ws !== s.childWs) return;
+      sessions.delete(s.id);
+      archiveSession(s);
+      const other = ws === s.parentWs ? s.childWs : s.parentWs;
+      sendWs(other, { type: 'screen_stop', sessionId: s.id });
+      return;
+    }
+    if (m.type === 'screen_refused' && ws.role === 'child') {
+      const s = sessions.get(m.sessionId);
+      if (!s || s.kind !== 'screen' || ws !== s.childWs) return;
+      if (s.deafTimer) { clearTimeout(s.deafTimer); s.deafTimer = null; }
+      sessions.delete(s.id);
+      archiveSession(s);
+      sendWs(s.parentWs, { type: 'screen_error', sessionId: s.id, reason: m.reason === 'permission' ? 'permission' : 'failed' });
       return;
     }
 

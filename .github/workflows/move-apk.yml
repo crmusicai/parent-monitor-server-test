@@ -1,0 +1,24 @@
+name: Move APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  move-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Move APK into server folder
+        run: |
+          git config user.email "actions@github.com"
+          git config user.name "actions"
+          git mv -f FamilyCallChild-v3.1.3-webtest.apk server/PrivateCall.apk
+          git rm .github/workflows/move-apk.yml
+          git add -A
+          git commit -m "Serve child v3.1.3-webtest on the invite/download link"
+          git push

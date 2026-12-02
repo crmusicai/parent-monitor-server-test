@@ -122,12 +122,40 @@ async function copyText(text) {
     } catch (e2) { return false; }
   }
 }
+/* True when running inside the Android shell (Phase 2): the FCNative
+   bridge is injected by ShellActivity. Downloads and external links
+   must go through native there — a blob: anchor click is silently
+   swallowed by the WebView (fix round 2026-12-02: the shell's injected
+   downloadBlob override loses to this file's own function declaration,
+   so the shell check lives HERE, at call time, where it cannot be
+   overwritten). */
+FC.inShell = function () {
+  return !!(window.FCNative && typeof window.FCNative.saveBase64 === 'function');
+};
 function downloadBlob(blob, filename) {
+  if (FC.inShell()) {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const res = String(reader.result || '');
+          const comma = res.indexOf(',');
+          const b64 = comma >= 0 ? res.substring(comma + 1) : res;
+          window.FCNative.saveBase64(String(filename || 'download'),
+            (blob && blob.type) || 'application/octet-stream', b64);
+        } catch (e) { /* native side toasts the failure */ }
+      };
+      reader.onerror = () => {};
+      reader.readAsDataURL(blob);
+      return true;
+    } catch (e) { /* fall through to the browser path */ }
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return true;
 }
 /* Shell handoff (Phase 2): native surfaces (calls, Listen, Camera,
    Screen) are opened by the shell. The web layer marks them with

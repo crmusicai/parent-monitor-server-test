@@ -125,30 +125,62 @@ async function copyText(text) {
 /* True when running inside the Android shell (Phase 2): the FCNative
    bridge is injected by ShellActivity. Downloads and external links
    must go through native there — a blob: anchor click is silently
-   swallowed by the WebView (fix round 2026-12-02: the shell's injected
-   downloadBlob override loses to this file's own function declaration,
-   so the shell check lives HERE, at call time, where it cannot be
-   overwritten). */
+   swallowed by the WebView. This file's downloadBlob is the ONLY
+   download implementation (Addition 2, 2026-12-02 20:25: the shell
+   no longer injects a competing override — in v3.1.1 the phone ran
+   the shell's single-giant-string version while QA tested this one,
+   and downloads silently vanished on the real device). */
 FC.inShell = function () {
-  return !!(window.FCNative && typeof window.FCNative.saveBase64 === 'function');
+  return !!(window.FCNative &&
+    (typeof window.FCNative.saveBegin === 'function' ||
+     typeof window.FCNative.saveBase64 === 'function'));
 };
+/* Chunked bridge transfer (Addition 2): the base64 is split into
+   ~256 KB chunks — saveBegin(id, name, mime, totalChunks), then
+   saveChunk(id, idx, chunk) in order, then saveFinish(id). Native
+   appends the chunks to a temp file and only claims success after
+   the bytes are verified inside MediaStore Downloads. Payloads
+   under 200 KB keep the single-shot saveBase64 call. Any exception
+   mid-transfer aborts natively, which toasts the failure — a save
+   is never faked. */
+const FC_DL_CHUNK_CHARS = 256 * 1024;
+const FC_DL_SINGLE_MAX = 200 * 1024;
+let fcDlSeq = 0;
+function fcNativeSave(blob, filename) {
+  const name = String(filename || 'download');
+  const mime = (blob && blob.type) || 'application/octet-stream';
+  const reader = new FileReader();
+  reader.onload = () => {
+    let id = null;
+    try {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      const b64 = comma >= 0 ? res.substring(comma + 1) : res;
+      const N = window.FCNative;
+      if (typeof N.saveBegin === 'function' && blob.size >= FC_DL_SINGLE_MAX) {
+        id = 'dl' + Date.now().toString(36) + '-' + (++fcDlSeq);
+        const total = Math.ceil(b64.length / FC_DL_CHUNK_CHARS);
+        N.saveBegin(id, name, mime, total);
+        for (let i = 0; i < total; i++) {
+          N.saveChunk(id, i, b64.slice(i * FC_DL_CHUNK_CHARS, (i + 1) * FC_DL_CHUNK_CHARS));
+        }
+        N.saveFinish(id);
+      } else {
+        N.saveBase64(name, mime, b64);
+      }
+    } catch (e) {
+      if (id && window.FCNative && typeof window.FCNative.saveAbort === 'function') {
+        try { window.FCNative.saveAbort(id); } catch (e2) {}
+      }
+    }
+  };
+  reader.onerror = () => {};
+  reader.readAsDataURL(blob);
+}
 function downloadBlob(blob, filename) {
   if (FC.inShell()) {
-    try {
-      const reader = new FileReader();
-      reader.onload = () => {
-        try {
-          const res = String(reader.result || '');
-          const comma = res.indexOf(',');
-          const b64 = comma >= 0 ? res.substring(comma + 1) : res;
-          window.FCNative.saveBase64(String(filename || 'download'),
-            (blob && blob.type) || 'application/octet-stream', b64);
-        } catch (e) { /* native side toasts the failure */ }
-      };
-      reader.onerror = () => {};
-      reader.readAsDataURL(blob);
-      return true;
-    } catch (e) { /* fall through to the browser path */ }
+    try { fcNativeSave(blob, filename); return true; }
+    catch (e) { /* fall through to the browser path */ }
   }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

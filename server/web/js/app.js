@@ -620,7 +620,7 @@ async function saveGalleryPhoto(childId, item) {
     toast('Loading photo…');
     const { blob, name } = await fetchFullPhoto(childId, item);
     downloadBlob(blob, name || ('photo-' + item.id + '.jpg'));
-    toast('Photo saved');
+    if (!FC.inShell()) toast('Photo saved');
   } catch (e) { toast(dataErrorText(e.message)); }
 }
 async function viewPhoto(childId, item) {
@@ -637,7 +637,7 @@ async function viewPhoto(childId, item) {
       </div>`);
     document.querySelector('#pv-save').onclick = () => {
       downloadBlob(blob, name || ('photo-' + item.id + '.jpg'));
-      toast('Photo saved');
+      if (!FC.inShell()) toast('Photo saved');
     };
   } catch (e) {
     openModal(`<h3>Photo</h3><div class="m-sub">${esc(dataErrorText(e.message))}</div>
@@ -671,7 +671,7 @@ function exportPdf(section, items, childName) {
       colX: [42, 102, 222, 332], colW: [55, 115, 105, 220] });
   } else { toast('PDF is available on Contacts, Call List and SMS'); return; }
   downloadBlob(pdf, section + '-export.pdf');
-  toast('PDF downloaded');
+  if (!FC.inShell()) toast('PDF downloaded');
 }
 
 /* ================= LOCATION (LocationActivity.kt) ================= */

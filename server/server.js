@@ -90,6 +90,14 @@ const STALE_SOCKET_MS = parseInt(process.env.STALE_SOCKET_MS || '25000', 10);
 // (lastSeen, ~5 min cadence) is older than HEARTBEAT_STALE_MS is not
 // trusted as live at request time even if its socket pongs.
 const DEAF_RESPONSE_MS = parseInt(process.env.DEAF_RESPONSE_MS || '20000', 10);
+// Screen sessions get a much longer first-response window (fix round
+// 2026-12-02): the child asks the person holding the phone for the
+// MediaProjection consent LIVE when a screen session starts (consent on
+// demand), and a human needs time to read the system dialog and tap
+// "Start now". The child's own consent wait gives up at 90 s and sends
+// screen_refused, so 120 s here is only the backstop for a child that
+// never answers at all. Other session kinds keep DEAF_RESPONSE_MS.
+const SCREEN_RESPONSE_MS = parseInt(process.env.SCREEN_RESPONSE_MS || '120000', 10);
 const HEARTBEAT_STALE_MS = parseInt(process.env.HEARTBEAT_STALE_MS || '480000', 10);
 
 // ---------------------------------------------------------------- storage
@@ -1170,7 +1178,9 @@ function contactView(c) {
 }
 // Session starters shared by the immediate (child connected) path and
 // the wake-and-wait flush, so both produce byte-identical messages.
-// Deaf-child supervision for listen/camera (see DEAF_RESPONSE_MS):
+// Deaf-child supervision for listen/camera (see DEAF_RESPONSE_MS;
+// screen uses SCREEN_RESPONSE_MS — the child may be waiting for a
+// human to grant the MediaProjection consent, see startScreenSession):
 // if the child sends no application message at all within the window
 // after a start was forwarded, its app is deaf behind a live socket.
 // Retire the session silently (the parent was only ever told "ready"
@@ -1180,6 +1190,7 @@ function contactView(c) {
 // adopts the new session from its listen_ready/camera_ready.
 function armDeafWatch(session, cws, kind, facing) {
   const startMark = cws.lastAppMsgAt || 0;
+  const windowMs = kind === 'screen' ? SCREEN_RESPONSE_MS : DEAF_RESPONSE_MS;
   session.deafTimer = setTimeout(() => {
     session.deafTimer = null;
     if (!sessions.has(session.id)) return;
@@ -1193,7 +1204,7 @@ function armDeafWatch(session, cws, kind, facing) {
       const entry = attemptWake('child', child, kind);
       pendWakeRequest(parentWs, child, kind, { facing, logEntry: entry });
     }
-  }, DEAF_RESPONSE_MS);
+  }, windowMs);
   if (session.deafTimer.unref) session.deafTimer.unref();
 }
 function startListenSession(parentWs, child, cws) {

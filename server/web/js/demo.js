@@ -112,18 +112,26 @@ const Demo = (() => {
     licenseCheck(licenseKey) {
       // The real panel remembers activation server-side; so does the demo.
       if (licenseKey) Demo._activated = true;
+      /* Live Screen trial budget (2026-12-04): Demo._screenUsedSec
+         starts at 73 of 300, so the hub Screen orb shows a 3:47
+         countdown; Demo.setScreenUsed(300) renders the locked state. */
+      const scr = { screenFreeTotalSec: 300,
+        screenUsedSec: Demo._screenUsedSec ?? 73,
+        screenLocked: !Demo._activated && (Demo._screenUsedSec ?? 73) >= 300 };
       if (Demo._activated) {
         return { known: true, word: 'active', activated: true, plan: 'M1',
           remainingSec: 30 * 86400, expiresUtc: Date.now() + 30 * 86400000,
-          notice: null, update: null, updateAvailable: false };
+          notice: null, update: null, updateAvailable: false, ...scr };
       }
       return { known: true, word: 'trial', activated: false, plan: '',
         remainingSec: 15 * 3600 + 46 * 60, expiresUtc: Date.now() + (15 * 3600 + 46 * 60) * 1000,
         notice: { id: 7, title: 'Welcome to Family Call Premium',
           body: 'Your free trial has started. Location, Live Listen and Camera are free during the trial.\nWatch the setup guide: https://youtu.be/sBrUTWMoSGE' },
         update: { latestCode: 45, apkUrl: 'https://example.com/FamilyCall.apk', note: 'Bug fixes and a faster connection.' },
-        updateAvailable: true };
+        updateAvailable: true, ...scr };
     },
+    /* QA/design hook: set the demo's used Screen seconds (300 = locked). */
+    setScreenUsed(sec) { Demo._screenUsedSec = sec; },
     /* Payment actions (fc-license api.php shapes — PAYMENTS-APP-SPEC /
        BKASH-APP-SPEC). A demo USDT claim goes checking → approved
        after two usdt_status polls, so the whole claim flow can be

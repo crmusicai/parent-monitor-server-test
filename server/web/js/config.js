@@ -106,22 +106,85 @@ function timeLeftText(sec) {
   if (h > 0) return h + 'h ' + m + 'm left';
   return m + 'm left';
 }
-/* Clipboard with a legacy fallback (WebViews/headless may deny the
-   async API without focus). Returns true on success. */
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); return true; }
-  catch (e) {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
-      document.body.appendChild(ta);
-      ta.focus(); ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      return !!ok;
-    } catch (e2) { return false; }
+/* Clipboard, WebView-proof (owner field report, 2026-12-03): the
+   old copyText awaited the async Clipboard API FIRST — by the time
+   it resolved, the user-gesture context was gone and the Android
+   WebView routinely denied it, so the copy buttons silently did
+   nothing. New order:
+   1) LEGACY, SYNCHRONOUS — a textarea inside the visible viewport +
+      execCommand('copy'), executed in the original click call stack
+      before any await (copyText is deliberately NOT an async
+      function: the legacy attempt completes before it returns).
+   2) navigator.clipboard.writeText — only if the legacy path failed.
+   3) If both fail, SELECT the value where it is displayed so the
+      user can long-press → Copy; the caller toasts "Press and hold
+      the text to copy" — a copy that did not happen is never
+      reported as success.
+   Resolves true (copied), 'selected' (fallback selection shown),
+   or false (nothing could be done). */
+function copyText(text, srcEl) {
+  let legacyOk = false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = String(text);
+    ta.setAttribute('readonly', '');
+    /* font-size >= 16px stops the iOS/WebView zoom-on-focus; the box
+       sits inside the visible viewport — an invisible/off-screen
+       textarea is exactly what some WebViews refuse to copy from. */
+    ta.style.cssText = 'position:fixed;top:8px;left:8px;width:40px;height:40px;' +
+      'font-size:16px;opacity:.01;padding:0;border:0;z-index:9999';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { ta.setSelectionRange(0, ta.value.length); } catch (e) {}
+    legacyOk = !!document.execCommand('copy');
+    ta.remove();
+  } catch (e) { legacyOk = false; }
+  if (legacyOk) return Promise.resolve(true);
+  const fallback = () => (selectValueText(text, srcEl) ? 'selected' : false);
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    return navigator.clipboard.writeText(String(text))
+      .then(() => true)
+      .catch(() => fallback());
   }
+  return Promise.resolve(fallback());
+}
+/* Select the on-screen text of the element displaying the value
+   (srcEl when the caller knows it; else the first .devid-row / .devid
+   / #inv-url whose text — or digits, for grouped numbers — matches)
+   so the user can long-press it to copy by hand. */
+function selectValueText(text, srcEl) {
+  let target = srcEl || null;
+  if (!target) {
+    const digits = String(text).replace(/\D/g, '');
+    const cands = document.querySelectorAll('.devid-row, .devid, #inv-url');
+    for (const c of cands) {
+      const ct = c.textContent || '';
+      if (ct.includes(String(text)) ||
+          (digits.length >= 6 && ct.replace(/\D/g, '').includes(digits))) {
+        target = c; break;
+      }
+    }
+  }
+  if (!target) return false;
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(target);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return true;
+  } catch (e) { return false; }
+}
+/* One-call copy for buttons, with an accurate toast per outcome:
+   copied → okMsg; selection fallback → "Press and hold…"; total
+   failure → failMsg. Never claims success when nothing was copied. */
+async function copyWithToast(text, okMsg, srcEl, failMsg = 'Could not copy') {
+  const r = await copyText(text, srcEl);
+  if (r === true) toast(okMsg);
+  else if (r === 'selected') toast('Press and hold the text to copy');
+  else toast(failMsg);
+  return r;
 }
 /* True when running inside the Android shell (Phase 2): the FCNative
    bridge is injected by ShellActivity. Downloads and external links

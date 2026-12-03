@@ -429,9 +429,9 @@ async function inviteDialog() {
     catch (e) { toast('Could not create the invite'); }
     ev.target.disabled = false;
   };
-  document.querySelector('#inv-copy').onclick = async () => {
+  document.querySelector('#inv-copy').onclick = () => {
     if (!current) { toast('Create an invite first'); return; }
-    toast(await copyText(current.url) ? 'Invite link copied' : 'Could not copy');
+    copyWithToast(current.url, 'Invite link copied', urlBox);
   };
   document.querySelector('#inv-share').onclick = async () => {
     if (!current) { toast('Create an invite first'); return; }
@@ -439,7 +439,7 @@ async function inviteDialog() {
     if (navigator.share) {
       try { await navigator.share({ title: 'Family Call invite', text }); } catch (e) {}
     } else {
-      toast(await copyText(text) ? 'Invite link copied' : 'Sharing is not available here');
+      copyWithToast(text, 'Invite link copied', urlBox, 'Sharing is not available here');
     }
   };
   document.querySelector('#inv-revoke').onclick = async () => {
@@ -981,8 +981,8 @@ function paintLicense(box, lic) {
     <button class="btn big3d" id="lic-wa" style="background:linear-gradient(180deg,#3BE07B,#25D366);box-shadow:0 4px 0 #128C4B,0 8px 16px rgba(0,0,0,.4);color:#06330F">
       <span><small>LIVE SUPPORT</small>ON WHATSAPP</span></button>
   </div>`;
-  box.querySelector('#lic-copy').onclick = async () => {
-    toast(await copyText(devId) ? 'Device ID copied' : 'Could not copy');
+  box.querySelector('#lic-copy').onclick = () => {
+    copyWithToast(devId, 'Device ID copied', box.querySelector('.devid-row'));
   };
   box.querySelector('#lic-wa').onclick = () => {
     const msg = encodeURIComponent(waPlanText(devId));
@@ -1014,7 +1014,7 @@ function paintLicense(box, lic) {
 
 /* ================= PAYMENTS (PAYMENTS-APP-SPEC / BKASH-APP-SPEC, 2026-12-03) =================
    The same two flows as the Android shell's PaymentActivity, behind
-   the same plan boxes: USDT (BEP20) auto-pay and bKash one-tap
+   the same plan boxes: USDT (BEP20) TXID claim and bKash one-tap
    approve. While a payment screen is open it owns #lic-box
    (window._payOpen) and the license ticker leaves it alone. */
 function stopPayTimers() {
@@ -1031,11 +1031,6 @@ const payBackHtml = '<button class="btn btn-surface" id="pay-back" style="margin
 function wirePayBack(box) {
   const b = box.querySelector('#pay-back');
   if (b) b.onclick = () => backToLicense(box);
-}
-function payHms(sec) {
-  sec = Math.max(0, Math.floor(sec));
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
-  return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 function planOf(code) { return FC_PLANS.find(p => p.code === code) || FC_PLANS[1]; }
 
@@ -1057,112 +1052,165 @@ function showPayChooser(box, planCode) {
   box.querySelector('#pay-m-bkash').onclick = () => renderBkashPay(box, planCode);
 }
 
-/* ---------- USDT ---------- */
+/* ---------- USDT (TXID claim — owner decision, 2026-12-03) ----------
+   Clean plan price, no unique-amount cents code: the customer sends
+   exactly the plan price to the wallet, pastes the on-chain
+   Transaction ID, and the panel verifies it — checking → approved,
+   or admin_review (the admin matches it by hand), or rejected with
+   a plain-words reason. */
+const USDT_ADDRESS = '0x0058af0c2aec9e514de91521a415ad336910a69d';
+const USDT_TXID_RE = /^(0x)?[0-9a-fA-F]{64}$/;
+const USDT_STATUSES = ['checking', 'approved', 'admin_review', 'rejected'];
+/* A status response is only trusted when it carries the claim shape.
+   A legacy panel answering usdt_status with a plain license-check
+   JSON (ok:true, no claim field) must render the error card, never a
+   broken screen — the same guard philosophy as the bKash flow. */
+function usdtStatusOk(st) {
+  return !!(st && st.ok && ('claim' in st) &&
+    (st.claim === null ||
+      (st.claim && USDT_STATUSES.includes(st.claim.status))));
+}
+function payErrorCard(box, msg, retryFn) {
+  box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
+    <div class="dim">${msg}</div>
+    <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
+  wirePayBack(box);
+  box.querySelector('#pay-retry').onclick = retryFn;
+}
 async function renderUsdtPay(box, planCode) {
   stopPayTimers();
   window._payOpen = true;
-  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Creating your payment…</div></div>${payBackHtml}`;
+  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Checking…</div></div>${payBackHtml}`;
   wirePayBack(box);
-  const o = await Pay.create(planCode).catch(() => null);
+  const st = await Pay.usdtStatus().catch(() => null);
   if (!window._payOpen) return;
-  /* Same field defect as bKash: validate the order payload (real
-     amount + plausible 0x address) before rendering the pay screen. */
-  const oOk = o && o.ok && Number(o.amount) > 0 &&
-    /^0x[0-9a-fA-F]{40}$/.test(String(o.address || ''));
-  if (!oOk) {
-    box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
-      <div class="dim">Could not create the payment. Check your internet and try again.</div>
-      <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
-    wirePayBack(box);
-    box.querySelector('#pay-retry').onclick = () => renderUsdtPay(box, planCode);
+  if (!usdtStatusOk(st)) {
+    payErrorCard(box,
+      'Could not load the payment details. Check your internet and try again.',
+      () => renderUsdtPay(box, planCode));
     return;
   }
-  let offset = (o.server_time_utc || 0) - Date.now() / 1000;
-  const nowSrv = () => Date.now() / 1000 + offset;
+  if (st.claim) { renderUsdtStatus(box, planCode, st); return; }
+  renderUsdtForm(box, planCode);
+}
+function renderUsdtForm(box, planCode) {
+  stopPayTimers();
+  window._payOpen = true;
+  const p = planOf(planCode);
   box.innerHTML = `
   <div class="card">
-    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">EXACT AMOUNT — SEND THIS FIGURE</div>
-    <div class="devid-row" style="margin-top:6px">
-      <div style="flex:1;font-size:29px;font-weight:800;color:#F5D67B;font-family:monospace">${esc(o.amount)} USDT</div>
-      <button class="copy-btn" id="pay-copy-amt">COPY</button>
-    </div>
-    <div class="dim small" style="margin-top:6px">The last digits are your personal code — the system recognises your payment by this exact figure.</div>
+    <div style="font-size:24px;font-weight:800">Pay with USDT</div>
+    <div style="margin-top:8px"><span style="background:${p.bg};color:#fff;font-size:13px;font-weight:700;border-radius:9px;padding:5px 10px">${esc(p.name)} — ${esc(p.price)}</span></div>
   </div>
   <div class="card">
-    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">WALLET ADDRESS — BEP20 (BNB SMART CHAIN)</div>
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">Wallet address — BEP20 network only</div>
     <div class="devid-row" style="margin-top:6px">
-      <div style="flex:1;font-size:13px;font-family:monospace;word-break:break-all">${esc(o.address)}</div>
-      <button class="copy-btn" id="pay-copy-addr">COPY</button>
+      <div style="flex:1;font-size:13px;font-family:monospace;word-break:break-all">${USDT_ADDRESS}</div>
+      <button class="copy-btn" id="usdt-copy-addr">COPY ADDRESS</button>
     </div>
-    <div class="dim small" style="margin-top:6px">Network: BEP20 (BNB Smart Chain) — only this network works.</div>
   </div>
-  <div class="card" style="background:var(--danger-bg);border-color:#5B2333">
-    <div style="color:var(--red);font-weight:800;font-size:14px">⚠ READ BEFORE YOU PAY</div>
-    <div style="font-size:13.5px;margin-top:6px">• Binance-to-Binance INTERNAL transfers do NOT work — the system cannot see them. You must use an ON-CHAIN withdrawal.<br>• Send USDT on BEP20 only. USDT sent on TRC20 or ERC20 cannot be matched.</div>
+  <div class="card" style="background:var(--danger-bg);border-color:#5B2333;padding:10px 14px">
+    <div style="color:var(--red);font-weight:700;font-size:13.5px">⚠ Binance: use Withdraw (BEP20) only</div>
   </div>
   <div class="card">
     <div style="font-weight:700;font-size:17px">How to pay</div>
-    <div class="dim" style="margin-top:6px">1. Open Binance → Wallet → USDT → Withdraw → On-chain withdrawal.</div>
-    <div class="dim" style="margin-top:5px">2. Choose network BEP20 (BNB Smart Chain) and paste the address above.</div>
-    <div class="dim" style="margin-top:5px">3. Type amounts until Binance shows "You will receive" = ${esc(o.amount)} USDT exactly. Binance deducts its fee from what you type, so type a little more until the received figure matches.</div>
-    <div class="dim" style="margin-top:5px">4. Confirm the withdrawal and come back here — your plan activates by itself, usually within a few minutes. Do not close this screen.</div>
-    <div class="dim small" style="margin-top:8px">Safety net: if a little less arrives because of the fee but the cents stay the same, your plan still activates by itself.</div>
+    <div class="dim" style="margin-top:6px">1. Send exactly ${esc(p.price)} USDT to this address</div>
+    <div class="dim" style="margin-top:5px">2. Copy the Transaction ID (TxID) from Binance</div>
+    <div class="dim" style="margin-top:5px">3. Paste it below and tap Submit</div>
   </div>
   <div class="card">
-    <div class="lic-status" id="pay-status" style="font-size:19px;text-align:center">Waiting for your payment…</div>
-    <div class="dim center" id="pay-count"></div>
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700;margin-bottom:8px">TRANSACTION ID (TXID)</div>
+    <input class="input" id="usdt-txid" placeholder="Paste the TxID here…" autocomplete="off">
+    <div class="error" id="usdt-err" hidden style="margin-top:12px"></div>
+    <button class="btn btn-primary" id="usdt-submit" disabled style="margin-top:14px;font-size:17px">SUBMIT</button>
   </div>
   ${payBackHtml}`;
   wirePayBack(box);
-  box.querySelector('#pay-copy-amt').onclick = async () =>
-    toast(await copyText(o.amount) ? 'Amount copied' : 'Could not copy');
-  box.querySelector('#pay-copy-addr').onclick = async () =>
-    toast(await copyText(o.address) ? 'Address copied' : 'Could not copy');
-  const countEl = box.querySelector('#pay-count');
-  window._payTick = setInterval(() => {
-    const left = o.expires_utc - nowSrv();
-    if (countEl) countEl.textContent = left > 0
-      ? 'This amount is reserved for you for ' + payHms(left)
-      : 'This payment request has expired';
-  }, 1000);
-  window._payPoll = setInterval(async () => {
-    const so = await Pay.status(o.order_id).catch(() => null);
-    if (!so || !so.ok || !window._payOpen) return;
-    if (so.server_time_utc) offset = so.server_time_utc - Date.now() / 1000;
-    if (so.paid || so.license_active) {
-      renderUsdtDone(box, so.license_expires_utc || 0);
-    } else if (so.status === 'expired') {
-      renderUsdtExpired(box, planCode, o.amount);
+  box.querySelector('#usdt-copy-addr').onclick = () =>
+    copyWithToast(USDT_ADDRESS, 'Address copied',
+      box.querySelector('#usdt-copy-addr').closest('.devid-row'));
+  const txIn = box.querySelector('#usdt-txid');
+  const submit = box.querySelector('#usdt-submit');
+  const err = box.querySelector('#usdt-err');
+  const sync = () => { submit.disabled = !USDT_TXID_RE.test(txIn.value.trim()); };
+  txIn.addEventListener('input', sync);
+  submit.onclick = async () => {
+    submit.disabled = true; submit.textContent = 'SUBMITTING…';
+    err.hidden = true;
+    const txid = txIn.value.trim();
+    const r = await Pay.usdtClaim(planCode, txid).catch(() => null);
+    if (r && r.ok && USDT_STATUSES.includes(r.status)) {
+      renderUsdtStatus(box, planCode, {
+        claim: { plan: planCode, txid, status: r.status,
+          reason: r.reason || '', created_utc: Math.floor(Date.now() / 1000) },
+        license_active: !!r.license_active });
+      return;
     }
-  }, 20000);
-}
-function renderUsdtDone(box, expiresUtc) {
-  stopPayTimers();
-  box.innerHTML = `
-  <div class="card">
-    <div class="lic-status" style="text-align:center">✅ Payment received</div>
-    <div class="lic-status" style="font-size:20px;text-align:center">Your plan is Active</div>
-    ${expiresUtc ? `<div class="dim center">Valid until ${fmtDay(expiresUtc * 1000)}</div>` : ''}
-    <button class="btn btn-primary" id="pay-done" style="margin-top:14px">DONE</button>
-  </div>`;
-  box.querySelector('#pay-done').onclick = async () => {
-    await License.check().catch(() => {});
-    backToLicense(box);
+    submit.disabled = false; submit.textContent = 'SUBMIT';
+    const code = r && r.error;
+    if (code === 'CLAIM_ALREADY_OPEN') { renderUsdtPay(box, planCode); return; }
+    err.textContent = code === 'INVALID_TXID'
+      ? 'That Transaction ID does not look right. Copy it exactly from Binance.'
+      : code === 'DUPLICATE_TXID'
+        ? 'This Transaction ID has already been used. If this is your payment, contact the admin on WhatsApp.'
+        : 'Could not submit. Check your internet and try again.';
+    err.hidden = false;
   };
 }
-function renderUsdtExpired(box, planCode, amount) {
+function renderUsdtStatus(box, planCode, st) {
   stopPayTimers();
-  const msg = encodeURIComponent('Hello, I paid ' + amount + ' USDT for Family Call but my plan did not activate.\nMy Device ID: ' + deviceId());
+  window._payOpen = true;
+  const c = st.claim || {};
+  const p = planOf(c.plan || planCode);
+  if (c.status === 'approved' || st.license_active) {
+    box.innerHTML = `
+    <div class="card">
+      <div class="lic-status" style="font-size:20px;text-align:center">✅ Payment confirmed — your plan is Active</div>
+      <button class="btn btn-primary" id="pay-done" style="margin-top:14px">DONE</button>
+    </div>`;
+    box.querySelector('#pay-done').onclick = async () => {
+      await License.check().catch(() => {});
+      backToLicense(box);
+    };
+    return;
+  }
+  if (c.status === 'rejected') {
+    const msg = encodeURIComponent('Hello, my Family Call USDT payment was not approved.\nMy Device ID: ' + deviceId() + '\nTxID: ' + (c.txid || ''));
+    box.innerHTML = `
+    <div class="card">
+      <div class="lic-status" style="font-size:20px;text-align:center">❌ This payment could not be confirmed</div>
+      ${c.reason ? `<div class="dim center" style="margin-top:6px">${esc(c.reason)}</div>` : ''}
+      <div class="dim center" style="margin-top:6px">If you believe this is a mistake, message the admin on WhatsApp with your TxID.</div>
+      <a class="btn btn-surface" style="margin-top:12px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${FC.whatsappNumber}?text=${msg}">MESSAGE ON WHATSAPP</a>
+      <button class="btn btn-primary" id="usdt-again" style="margin-top:10px">PAY AGAIN</button>
+    </div>
+    ${payBackHtml}`;
+    wirePayBack(box);
+    box.querySelector('#usdt-again').onclick = () => renderUsdtForm(box, c.plan || planCode);
+    return;
+  }
+  const reviewing = c.status === 'admin_review';
   box.innerHTML = `
   <div class="card">
-    <div class="lic-status" style="font-size:20px;text-align:center">This payment request expired</div>
-    <div class="dim center">If you already paid but the plan did not activate, message the admin on WhatsApp — your payment is in the wallet and will be matched manually. Your money is never lost.</div>
-    <a class="btn btn-surface" style="margin-top:12px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${FC.whatsappNumber}?text=${msg}">MESSAGE ON WHATSAPP</a>
-    <button class="btn btn-primary" id="pay-new" style="margin-top:10px">CREATE A NEW ONE</button>
+    <div class="lic-status" style="font-size:20px;text-align:center">${reviewing
+      ? '🧾 Payment received — the admin is checking it'
+      : '⏳ Checking your payment… usually a few minutes'}</div>
+    <div class="dim" style="margin-top:8px">Plan: ${esc(p.name)} (${esc(p.price)})<br>TxID: ${esc(c.txid || '')}<br>Sent: ${c.created_utc ? fmtDateTime(c.created_utc * 1000) : ''}</div>
+    <div class="dim center" style="margin-top:10px">Keep this screen open — your plan activates by itself as soon as the payment is confirmed.</div>
   </div>
   ${payBackHtml}`;
   wirePayBack(box);
-  box.querySelector('#pay-new').onclick = () => renderUsdtPay(box, planCode);
+  const pollOnce = async () => {
+    const s2 = await Pay.usdtStatus().catch(() => null);
+    if (!s2 || !usdtStatusOk(s2) || !window._payOpen) return;
+    if (!s2.claim) return;
+    if (s2.claim.status !== c.status || s2.license_active) {
+      renderUsdtStatus(box, planCode, s2);
+    }
+  };
+  /* Exposed for the QA harness: one poll tick without waiting 20 s. */
+  window._payPollFn = pollOnce;
+  window._payPoll = setInterval(pollOnce, 20000);
 }
 
 /* ---------- bKash ---------- */
@@ -1247,8 +1295,9 @@ async function renderBkashQuote(box, planCode) {
   </div>
   ${payBackHtml}`;
   wirePayBack(box);
-  box.querySelector('#bk-copy').onclick = async () =>
-    toast(await copyText(q.bkash_number) ? 'bKash number copied' : 'Could not copy');
+  box.querySelector('#bk-copy').onclick = () =>
+    copyWithToast(q.bkash_number, 'bKash number copied',
+      box.querySelector('#bk-copy').closest('.devid-row'));
   const trxIn = box.querySelector('#bk-trx');
   const senderIn = box.querySelector('#bk-sender');
   const submit = box.querySelector('#bk-submit');

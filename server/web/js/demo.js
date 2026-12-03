@@ -125,32 +125,40 @@ const Demo = (() => {
         updateAvailable: true };
     },
     /* Payment actions (fc-license api.php shapes — PAYMENTS-APP-SPEC /
-       BKASH-APP-SPEC). Demo orders never settle on their own: the USDT
-       status stays "waiting" and a submitted bKash claim stays
-       "pending", so both screens can be reviewed end-to-end. */
+       BKASH-APP-SPEC). A demo USDT claim goes checking → approved
+       after two usdt_status polls, so the whole claim flow can be
+       reviewed end-to-end; a submitted bKash claim stays "pending"
+       (approval is the admin's tap in real life). */
     payAction(body) {
       const prices = { M1: 10, M3: 24, M6: 43, Y1: 69 };
       const labels = { M1: '1 Month', M3: '3 Months', M6: '6 Months', Y1: '1 Year' };
       const nowS = Math.floor(Date.now() / 1000);
       switch (body.action) {
-        case 'pay_create': {
-          const price = prices[body.plan];
-          if (!price) return { ok: false, error: 'INVALID_PLAN' };
-          Demo._payOrder = { id: 12, plan: body.plan, amount: price + '.37' };
-          return { ok: true, order_id: 12, device_id: body.device_id,
-            plan_code: body.plan, plan_label: labels[body.plan],
-            base_usd: String(price), amount: price + '.37',
-            address: '0x0058af0c2aec9e514de91521a415ad336910a69d',
-            network: 'BEP20', status: 'waiting',
-            created_utc: nowS, expires_utc: nowS + 3 * 3600,
-            server_time_utc: nowS };
+        case 'usdt_claim': {
+          const txid = String(body.txid || '').trim();
+          if (!/^(0x)?[0-9a-fA-F]{64}$/.test(txid))
+            return { ok: false, error: 'INVALID_TXID' };
+          if (!prices[body.plan]) return { ok: false, error: 'INVALID_PLAN' };
+          if (Demo._usdtClaim && Demo._usdtClaim.txid === txid)
+            return { ok: false, error: 'DUPLICATE_TXID' };
+          if (Demo._usdtClaim &&
+              (Demo._usdtClaim.status === 'checking' ||
+               Demo._usdtClaim.status === 'admin_review'))
+            return { ok: false, error: 'CLAIM_ALREADY_OPEN' };
+          Demo._usdtClaim = { plan: body.plan, txid, status: 'checking',
+            reason: '', created_utc: nowS, _polls: 0 };
+          return { ok: true, status: 'checking', license_active: false };
         }
-        case 'pay_status': {
-          const o = Demo._payOrder || { id: body.order_id, plan: 'M3', amount: '24.37' };
-          return { ok: true, order_id: o.id, device_id: body.device_id,
-            plan_code: o.plan, amount: o.amount, status: 'waiting',
-            paid: false, txid: '', paid_utc: 0, license_active: false,
-            license_expires_utc: 0, expires_utc: nowS + 3 * 3600,
+        case 'usdt_status': {
+          const c = Demo._usdtClaim || null;
+          if (c && c.status === 'checking') {
+            c._polls = (c._polls || 0) + 1;
+            if (c._polls >= 2) c.status = 'approved';
+          }
+          return { ok: true, device_id: body.device_id,
+            claim: c ? { plan: c.plan, txid: c.txid, status: c.status,
+              reason: c.reason, created_utc: c.created_utc } : null,
+            license_active: !!(c && c.status === 'approved'),
             server_time_utc: nowS };
         }
         case 'bkash_quote': {

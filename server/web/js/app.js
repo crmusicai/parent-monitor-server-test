@@ -269,6 +269,12 @@ function renderHubList(app, lic) {
   if (!box) return;
   const paidLocked = !License.paidOpen(lic);
   const trialOpen = License.trialOpen(lic);
+  /* Live Screen trial budget (2026-12-04): 🔒 badge when the free
+     5 minutes are used up; while on trial, the remaining time rides
+     under the orb as a small mm:ss label. */
+  const screenLocked = License.screenLocked(lic);
+  const screenSub = (!lic.activated && lic.word === 'trial' && !screenLocked)
+    ? fmtMSS(License.screenRemainingSec(lic)) + ' free' : '';
   if (!hubChildren.length) {
     box.innerHTML = `<div class="empty">No family devices yet.<br>Tap <b>+</b> to add one by phone number or invite link.</div>`;
     return;
@@ -295,7 +301,7 @@ function renderHubList(app, lic) {
         </div>
       </div>
       <div class="orbs">
-        ${orbHtml('screen', 'Screen', '#A5B4FC', '#4F46E5', false, 'screen', kid, trialOpen)}
+        ${orbHtml('screen', 'Screen', '#A5B4FC', '#4F46E5', screenLocked, 'screen', kid, trialOpen, screenSub)}
         ${orbHtml('pin', 'Location', '#93C5FD', '#38BDF8', false, 'location', kid, trialOpen)}
         ${orbHtml('listen', 'Live Listen', '#6EE7B7', '#10B981', false, 'listen', kid, trialOpen)}
         ${orbHtml('camera', 'Camera', '#D8B4FE', '#9333EA', false, 'camera', kid, trialOpen)}
@@ -311,11 +317,17 @@ function renderHubList(app, lic) {
   }
 }
 
-function orbHtml(icon, label, c1, c2, locked, key, kid, _open) {
+function orbHtml(icon, label, c1, c2, locked, key, kid, _open, sub) {
   return `<div class="orb" data-orb="${key}">
     <div class="ball" style="background:linear-gradient(160deg,${c1},${c2})">${I[icon]}
       ${locked ? `<span class="lock">${I.lock}</span>` : ''}</div>
-    <div class="lbl">${label}</div></div>`;
+    <div class="lbl">${label}</div>${sub ? `<div class="orb-sub">${sub}</div>` : ''}</div>`;
+}
+
+/* mm:ss for the Screen orb's remaining-free-time label. */
+function fmtMSS(totalSec) {
+  const s = Math.max(0, Math.floor(totalSec || 0));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
 function onOrbTap(key, kid, lic) {
@@ -324,6 +336,11 @@ function onOrbTap(key, kid, lic) {
   const trialOpen = License.trialOpen(lic);
   if ((key === 'media' || key === 'data') && paidLocked) {
     toast('This feature is locked. Activate a license to use it.');
+    go('/license');
+    return;
+  }
+  if (key === 'screen' && License.screenLocked(lic)) {
+    toast('Free screen time finished. Activate a license to keep watching.');
     go('/license');
     return;
   }

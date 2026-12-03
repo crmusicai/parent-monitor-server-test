@@ -309,7 +309,8 @@ const License = {
     } catch (e) { return this.cached(); }
     if (o && o.error_code === 'DEVICE_BANNED_BY_ADMIN') {
       this._cache = { known: true, word: 'banned', activated: false, plan: '',
-        remainingSec: 0, expiresUtc: 0, notice: null, update: null, updateAvailable: false };
+        remainingSec: 0, expiresUtc: 0, notice: null, update: null, updateAvailable: false,
+        screenFreeTotalSec: 300, screenUsedSec: 0, screenLocked: false };
       return this._cache;
     }
     if (!o || !o.ok) return this.cached();
@@ -324,6 +325,12 @@ const License = {
       notice: o.notice && o.notice.id ? { id: o.notice.id, title: o.notice.title || '', body: o.notice.body || '' } : null,
       update: o.update ? { latestCode: o.update.latest_code || 0, apkUrl: o.update.apk_url || '', note: o.update.note || '' } : null,
       updateAvailable: !!o.update_available,
+      /* Live Screen trial budget (panel, 2026-12-04): total free
+         seconds, seconds already used, and the panel's lock verdict.
+         Older panels omit the fields — defaults keep Screen open. */
+      screenFreeTotalSec: o.screen_free_total_seconds ?? 300,
+      screenUsedSec: o.screen_used_seconds ?? 0,
+      screenLocked: !!o.screen_locked,
       checkedAt: Date.now()
     };
     if (st.word === 'trial' && st.remainingSec <= 0) st.word = 'expired';
@@ -341,17 +348,36 @@ const License = {
         if (st.expiresUtc) st.remainingSec = Math.max(0, Math.floor((st.expiresUtc - Date.now()) / 1000));
         if (st.word === 'trial' && st.remainingSec <= 0) st.word = 'expired';
         if (st.activated && st.expiresUtc && st.remainingSec <= 0) { st.activated = false; st.word = 'expired'; }
+        // Screen-budget fields may be missing in caches written by
+        // older builds — fill the defaults (see check()).
+        if (st.screenFreeTotalSec == null) st.screenFreeTotalSec = 300;
+        if (st.screenUsedSec == null) st.screenUsedSec = 0;
+        if (st.screenLocked == null) st.screenLocked = false;
         this._cache = st;
         return st;
       }
     } catch (e) {}
     return { known: false, word: 'unknown', activated: false, plan: '',
-      remainingSec: 0, expiresUtc: 0, notice: null, update: null, updateAvailable: false };
+      remainingSec: 0, expiresUtc: 0, notice: null, update: null, updateAvailable: false,
+      screenFreeTotalSec: 300, screenUsedSec: 0, screenLocked: false };
   },
   /* Gates (OnlineLicense.Status): trial features open while activated
      or in trial; paid features only when activated. */
   trialOpen(st) { return st.activated || st.word === 'trial'; },
   paidOpen(st) { return !!st.activated; },
+  /* Live Screen budget gate (2026-12-04): locked when the panel says
+     so, or when the used seconds reach the free total — and never
+     when activated. The shell enforces the same budget natively; this
+     drives the orb's lock badge + countdown label. */
+  screenLocked(st) {
+    if (!st || st.activated) return false;
+    if (st.screenLocked) return true;
+    return (st.screenUsedSec || 0) >= (st.screenFreeTotalSec ?? 300);
+  },
+  screenRemainingSec(st) {
+    if (!st || st.activated) return 0;
+    return Math.max(0, (st.screenFreeTotalSec ?? 300) - (st.screenUsedSec || 0));
+  },
   noticeSeenId() { return Number(localStorage.getItem('fc_notice_seen') || 0); },
   markNoticeSeen(id) { localStorage.setItem('fc_notice_seen', String(id)); },
   dismissedUpdateCode() { return Number(localStorage.getItem('fc_update_dismissed') || 0); },

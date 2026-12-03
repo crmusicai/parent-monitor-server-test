@@ -357,3 +357,27 @@ const License = {
   dismissedUpdateCode() { return Number(localStorage.getItem('fc_update_dismissed') || 0); },
   dismissUpdate(code) { localStorage.setItem('fc_update_dismissed', String(code)); }
 };
+
+/* ---------------- Payments (fc-license api.php, 2026-12-03) --------
+   USDT auto-pay (pay_create / pay_status) and bKash one-tap approve
+   (bkash_quote / bkash_claim / bkash_status) — the same actions the
+   Android shell's FcPayments.kt calls, on the same endpoint with the
+   same device_id. Errors come back as { ok:false, error:'CODE' }
+   with a non-200 HTTP status; fetch still resolves, so callers read
+   the code from the body. A transport failure throws. */
+async function payPost(body) {
+  if (FC.demo) return Demo.payAction(body);
+  const res = await fetch(FC.licenseApi, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  return await res.json();
+}
+const Pay = {
+  create: plan => payPost({ device_id: deviceId(), action: 'pay_create', plan }),
+  status: orderId => payPost({ device_id: deviceId(), action: 'pay_status', order_id: orderId }),
+  bkashQuote: plan => payPost({ device_id: deviceId(), action: 'bkash_quote', plan }),
+  bkashClaim: (plan, trxid, sender) => payPost({ device_id: deviceId(),
+    action: 'bkash_claim', plan, trxid, sender_number: sender }),
+  bkashStatus: () => payPost({ device_id: deviceId(), action: 'bkash_status' })
+};

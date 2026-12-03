@@ -874,10 +874,53 @@ route('/license', async () => {
   paintLicense(box, lic);
   clearInterval(window._licTicker);
   window._licTicker = setInterval(() => {
-    if (parseHash().path !== '/license') { clearInterval(window._licTicker); return; }
+    if (parseHash().path !== '/license') {
+      clearInterval(window._licTicker);
+      stopPayTimers();
+      window._payOpen = false;
+      return;
+    }
+    /* A payment screen owns the box while it is open — the periodic
+       repaint must not clobber it. */
+    if (window._payOpen) return;
     paintLicense(box, License.cached());
   }, 20000);
 });
+
+/* Owner-final plan prices (2026-12-03) — shown as a price list on the
+   license page and carried in the WhatsApp activation message. */
+const FC_PLANS = [
+  { code: 'M1', name: '1 Month', days: '30 days', price: '$10', perMonth: '$10/month', save: 0, perYear: '$120/year', bg: '#1E40AF' },
+  { code: 'M3', name: '3 Months', days: '90 days', price: '$24', perMonth: '$8/month', save: 20, perYear: '$96/year', bg: '#047857' },
+  { code: 'M6', name: '6 Months', days: '180 days', price: '$43', perMonth: '$7.17/month', save: 28, perYear: '$86/year', bg: '#6D28D9' },
+  { code: 'Y1', name: '1 Year', days: '365 days', price: '$69', perMonth: '$5.75/month', save: 43, perYear: '$69/year', best: true, bg: '#C9A227', dark: true },
+];
+function planRowsHtml() {
+  const box = p => {
+    const main = p.dark ? '#1A1405' : '#FFFFFF';
+    const dim = p.dark ? 'rgba(26,20,5,.72)' : 'rgba(255,255,255,.78)';
+    return `
+    <div class="plan-box" data-plan="${p.code}" style="cursor:pointer;background:${p.bg};border:${p.best ? '2px solid #8A6D1F' : '1px solid rgba(255,255,255,.18)'};border-radius:12px;padding:12px;color:${main}">
+      <div style="display:flex;align-items:center;gap:6px">
+        <div style="flex:1;font-size:15px;font-weight:700">${p.name}</div>
+        ${p.best ? '<span style="background:#1A1405;color:#F5D67B;font-size:9px;font-weight:700;border-radius:8px;padding:3px 6px">BEST VALUE</span>' : ''}
+      </div>
+      <div style="font-size:12px;color:${dim}">${p.days}</div>
+      <div style="font-size:22px;font-weight:700;padding-top:4px">${p.price}</div>
+      <div style="font-size:12.5px;color:${dim}">${p.perMonth}</div>
+      <div style="font-size:12.5px;font-weight:700;color:${p.save ? main : dim}">${p.save ? 'SAVE ' + p.save + '%' : 'No saving'}</div>
+      <div style="font-size:12.5px;color:${dim}">${p.perYear}</div>
+    </div>`;
+  };
+  return `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:10px">${FC_PLANS.map(box).join('')}</div>`;
+}
+function waPlanText(devId) {
+  return 'Hello, I want to activate Family Call.\n' +
+    'My Device ID: ' + devId + '\n\n' +
+    'Plans:\n' +
+    FC_PLANS.map(p => `- ${p.name} (${p.days}) - ${p.price}${p.best ? ' (Best Value)' : ''}${p.save ? ' — save ' + p.save + '%' : ''}`).join('\n') +
+    '\n\nI want: ';
+}
 
 function paintLicense(box, lic) {
   if (!box) return;
@@ -924,20 +967,25 @@ function paintLicense(box, lic) {
     <button class="btn btn-primary" id="lic-activate">ACTIVATE LICENSE</button>
     <div class="dim small center" style="margin-top:9px">One license works on this device only.</div>
   </div>`}
+  <div class="card">
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">PLANS &amp; PRICES</div>
+    <div class="dim small" style="margin-top:2px">Tap a plan to pay online — USDT (automatic) or bKash.</div>
+    ${planRowsHtml()}
+  </div>
   <div style="margin-top:16px">
-    <button class="btn btn-3d big3d" id="lic-contact" style="background:linear-gradient(180deg,#FFC44D,#F59E0B);box-shadow:0 4px 0 #9A6206,0 8px 16px rgba(0,0,0,.4);color:#2A1A00">
-      <span><small>GET A LICENSE</small>CONTACT</span></button>
-    <button class="btn big3d" id="lic-wa" style="margin-top:12px;background:linear-gradient(180deg,#3BE07B,#25D366);box-shadow:0 4px 0 #128C4B,0 8px 16px rgba(0,0,0,.4);color:#06330F">
+    <button class="btn big3d" id="lic-wa" style="background:linear-gradient(180deg,#3BE07B,#25D366);box-shadow:0 4px 0 #128C4B,0 8px 16px rgba(0,0,0,.4);color:#06330F">
       <span><small>LIVE SUPPORT</small>ON WHATSAPP</span></button>
   </div>`;
   box.querySelector('#lic-copy').onclick = async () => {
     toast(await copyText(devId) ? 'Device ID copied' : 'Could not copy');
   };
-  box.querySelector('#lic-contact').onclick = () => window.open(FC.contactUrl, '_blank');
   box.querySelector('#lic-wa').onclick = () => {
-    const msg = encodeURIComponent('Hello, I need a Family Call license key. My Device ID: ' + devId);
+    const msg = encodeURIComponent(waPlanText(devId));
     window.open(`https://wa.me/${FC.whatsappNumber}?text=${msg}`, '_blank');
   };
+  box.querySelectorAll('.plan-box').forEach(b => {
+    b.onclick = () => showPayChooser(box, b.dataset.plan);
+  });
   const actBtn = box.querySelector('#lic-activate');
   if (actBtn) actBtn.onclick = async () => {
     const key = box.querySelector('#lic-key').value.trim();
@@ -957,6 +1005,321 @@ function paintLicense(box, lic) {
       : 'This key was not accepted for this device. Check the key, or send us the Device ID above.';
     err.hidden = false;
   };
+}
+
+/* ================= PAYMENTS (PAYMENTS-APP-SPEC / BKASH-APP-SPEC, 2026-12-03) =================
+   The same two flows as the Android shell's PaymentActivity, behind
+   the same plan boxes: USDT (BEP20) auto-pay and bKash one-tap
+   approve. While a payment screen is open it owns #lic-box
+   (window._payOpen) and the license ticker leaves it alone. */
+function stopPayTimers() {
+  if (window._payPoll) clearInterval(window._payPoll);
+  if (window._payTick) clearInterval(window._payTick);
+  window._payPoll = window._payTick = null;
+}
+function backToLicense(box) {
+  stopPayTimers();
+  window._payOpen = false;
+  paintLicense(box, License.cached());
+}
+const payBackHtml = '<button class="btn btn-surface" id="pay-back" style="margin-top:14px">← Back to license</button>';
+function wirePayBack(box) {
+  const b = box.querySelector('#pay-back');
+  if (b) b.onclick = () => backToLicense(box);
+}
+function payHms(sec) {
+  sec = Math.max(0, Math.floor(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+function planOf(code) { return FC_PLANS.find(p => p.code === code) || FC_PLANS[1]; }
+
+function showPayChooser(box, planCode) {
+  stopPayTimers();
+  window._payOpen = true;
+  const p = planOf(planCode);
+  box.innerHTML = `
+  <div class="card">
+    <div class="lic-status">Pay for ${esc(p.name)}</div>
+    <div class="dim">${esc(p.days)} — ${esc(p.price)}. Choose how to pay:</div>
+    <button class="btn btn-primary" id="pay-m-usdt" style="margin-top:14px">Pay with USDT (BEP20) — automatic</button>
+    <button class="btn" id="pay-m-bkash" style="margin-top:10px;background:linear-gradient(180deg,#F45096,#C40E60);color:#fff;box-shadow:0 4px 0 #7A0A41,0 8px 16px rgba(0,0,0,.4)">Pay with bKash — Send Money</button>
+    <div class="dim small center" style="margin-top:10px">USDT activates by itself in a few minutes. bKash activates when the admin approves your TrxID.</div>
+  </div>
+  ${payBackHtml}`;
+  wirePayBack(box);
+  box.querySelector('#pay-m-usdt').onclick = () => renderUsdtPay(box, planCode);
+  box.querySelector('#pay-m-bkash').onclick = () => renderBkashPay(box, planCode);
+}
+
+/* ---------- USDT ---------- */
+async function renderUsdtPay(box, planCode) {
+  stopPayTimers();
+  window._payOpen = true;
+  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Creating your payment…</div></div>${payBackHtml}`;
+  wirePayBack(box);
+  const o = await Pay.create(planCode).catch(() => null);
+  if (!window._payOpen) return;
+  if (!o || !o.ok) {
+    box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
+      <div class="dim">Could not create the payment. Check your internet and try again.</div>
+      <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
+    wirePayBack(box);
+    box.querySelector('#pay-retry').onclick = () => renderUsdtPay(box, planCode);
+    return;
+  }
+  let offset = (o.server_time_utc || 0) - Date.now() / 1000;
+  const nowSrv = () => Date.now() / 1000 + offset;
+  box.innerHTML = `
+  <div class="card">
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">EXACT AMOUNT — SEND THIS FIGURE</div>
+    <div class="devid-row" style="margin-top:6px">
+      <div style="flex:1;font-size:29px;font-weight:800;color:#F5D67B;font-family:monospace">${esc(o.amount)} USDT</div>
+      <button class="copy-btn" id="pay-copy-amt">COPY</button>
+    </div>
+    <div class="dim small" style="margin-top:6px">The last digits are your personal code — the system recognises your payment by this exact figure.</div>
+  </div>
+  <div class="card">
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700">WALLET ADDRESS — BEP20 (BNB SMART CHAIN)</div>
+    <div class="devid-row" style="margin-top:6px">
+      <div style="flex:1;font-size:13px;font-family:monospace;word-break:break-all">${esc(o.address)}</div>
+      <button class="copy-btn" id="pay-copy-addr">COPY</button>
+    </div>
+    <div class="dim small" style="margin-top:6px">Network: BEP20 (BNB Smart Chain) — only this network works.</div>
+  </div>
+  <div class="card" style="background:var(--danger-bg);border-color:#5B2333">
+    <div style="color:var(--red);font-weight:800;font-size:14px">⚠ READ BEFORE YOU PAY</div>
+    <div style="font-size:13.5px;margin-top:6px">• Binance-to-Binance INTERNAL transfers do NOT work — the system cannot see them. You must use an ON-CHAIN withdrawal.<br>• Send USDT on BEP20 only. USDT sent on TRC20 or ERC20 cannot be matched.</div>
+  </div>
+  <div class="card">
+    <div style="font-weight:700;font-size:17px">How to pay</div>
+    <div class="dim" style="margin-top:6px">1. Open Binance → Wallet → USDT → Withdraw → On-chain withdrawal.</div>
+    <div class="dim" style="margin-top:5px">2. Choose network BEP20 (BNB Smart Chain) and paste the address above.</div>
+    <div class="dim" style="margin-top:5px">3. Type amounts until Binance shows "You will receive" = ${esc(o.amount)} USDT exactly. Binance deducts its fee from what you type, so type a little more until the received figure matches.</div>
+    <div class="dim" style="margin-top:5px">4. Confirm the withdrawal and come back here — your plan activates by itself, usually within a few minutes. Do not close this screen.</div>
+    <div class="dim small" style="margin-top:8px">Safety net: if a little less arrives because of the fee but the cents stay the same, your plan still activates by itself.</div>
+  </div>
+  <div class="card">
+    <div class="lic-status" id="pay-status" style="font-size:19px;text-align:center">Waiting for your payment…</div>
+    <div class="dim center" id="pay-count"></div>
+  </div>
+  ${payBackHtml}`;
+  wirePayBack(box);
+  box.querySelector('#pay-copy-amt').onclick = async () =>
+    toast(await copyText(o.amount) ? 'Amount copied' : 'Could not copy');
+  box.querySelector('#pay-copy-addr').onclick = async () =>
+    toast(await copyText(o.address) ? 'Address copied' : 'Could not copy');
+  const countEl = box.querySelector('#pay-count');
+  window._payTick = setInterval(() => {
+    const left = o.expires_utc - nowSrv();
+    if (countEl) countEl.textContent = left > 0
+      ? 'This amount is reserved for you for ' + payHms(left)
+      : 'This payment request has expired';
+  }, 1000);
+  window._payPoll = setInterval(async () => {
+    const so = await Pay.status(o.order_id).catch(() => null);
+    if (!so || !so.ok || !window._payOpen) return;
+    if (so.server_time_utc) offset = so.server_time_utc - Date.now() / 1000;
+    if (so.paid || so.license_active) {
+      renderUsdtDone(box, so.license_expires_utc || 0);
+    } else if (so.status === 'expired') {
+      renderUsdtExpired(box, planCode, o.amount);
+    }
+  }, 20000);
+}
+function renderUsdtDone(box, expiresUtc) {
+  stopPayTimers();
+  box.innerHTML = `
+  <div class="card">
+    <div class="lic-status" style="text-align:center">✅ Payment received</div>
+    <div class="lic-status" style="font-size:20px;text-align:center">Your plan is Active</div>
+    ${expiresUtc ? `<div class="dim center">Valid until ${fmtDay(expiresUtc * 1000)}</div>` : ''}
+    <button class="btn btn-primary" id="pay-done" style="margin-top:14px">DONE</button>
+  </div>`;
+  box.querySelector('#pay-done').onclick = async () => {
+    await License.check().catch(() => {});
+    backToLicense(box);
+  };
+}
+function renderUsdtExpired(box, planCode, amount) {
+  stopPayTimers();
+  const msg = encodeURIComponent('Hello, I paid ' + amount + ' USDT for Family Call but my plan did not activate.\nMy Device ID: ' + deviceId());
+  box.innerHTML = `
+  <div class="card">
+    <div class="lic-status" style="font-size:20px;text-align:center">This payment request expired</div>
+    <div class="dim center">If you already paid but the plan did not activate, message the admin on WhatsApp — your payment is in the wallet and will be matched manually. Your money is never lost.</div>
+    <a class="btn btn-surface" style="margin-top:12px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${FC.whatsappNumber}?text=${msg}">MESSAGE ON WHATSAPP</a>
+    <button class="btn btn-primary" id="pay-new" style="margin-top:10px">CREATE A NEW ONE</button>
+  </div>
+  ${payBackHtml}`;
+  wirePayBack(box);
+  box.querySelector('#pay-new').onclick = () => renderUsdtPay(box, planCode);
+}
+
+/* ---------- bKash ---------- */
+const bkTaka = v => 'Tk ' + Number(v || 0).toLocaleString('en-US');
+const bkGroupNum = n => n && n.length === 11 ? n.slice(0, 5) + '-' + n.slice(5) : (n || '');
+async function renderBkashPay(box, planCode) {
+  stopPayTimers();
+  window._payOpen = true;
+  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Checking…</div></div>${payBackHtml}`;
+  wirePayBack(box);
+  const st = await Pay.bkashStatus().catch(() => null);
+  if (!window._payOpen) return;
+  if (st && st.ok && st.claim) { renderBkashStatus(box, planCode, st); return; }
+  renderBkashQuote(box, planCode);
+}
+async function renderBkashQuote(box, planCode) {
+  stopPayTimers();
+  window._payOpen = true;
+  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Getting the current rate…</div></div>${payBackHtml}`;
+  wirePayBack(box);
+  const q = await Pay.bkashQuote(planCode).catch(() => null);
+  if (!window._payOpen) return;
+  if (!q || !q.ok) {
+    const rate = q && q.error === 'RATE_UNAVAILABLE';
+    box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
+      <div class="dim">${rate
+        ? 'Could not get the current dollar rate. Try again in a few minutes — the USDT option still works.'
+        : 'Could not load the payment details. Check your internet and try again.'}</div>
+      <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
+    wirePayBack(box);
+    box.querySelector('#pay-retry').onclick = () => renderBkashQuote(box, planCode);
+    return;
+  }
+  const p = planOf(planCode);
+  box.innerHTML = `
+  <div style="background:linear-gradient(180deg,#5A0B31,#2A0716);border-radius:20px;padding:16px 18px 18px">
+    <div style="font-size:26px;font-weight:800;color:#fff">Pay with bKash</div>
+    <div style="font-size:15px;color:#F3C8DC;margin-top:3px">Send money — then submit the TrxID</div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <div style="display:flex;align-items:center">
+      <div style="flex:1;font-size:16px;font-weight:700">${esc(q.plan_label)} — ${esc(p.days)}</div>
+      <div class="dim">$${esc(q.price_usd)} plan</div>
+    </div>
+  </div>
+  <div class="card" style="border-color:#E2136E">
+    <div class="dim small">Send this amount</div>
+    <div style="display:flex;align-items:center">
+      <div style="flex:1;font-size:36px;font-weight:800">${bkTaka(q.taka_amount)}</div>
+      <div style="font-size:20px;font-weight:800;color:#FF6EAA">bKash</div>
+    </div>
+    <div class="dim small" style="margin-top:2px">Binance rate: $1 = ৳${esc(q.rate_bdt)}</div>
+    <div class="dim small" style="margin-top:12px">Send Money to this number:</div>
+    <div class="devid-row" style="margin-top:4px">
+      <div style="flex:1;font-size:21px;font-weight:800;color:#F5D67B;font-family:monospace">${esc(bkGroupNum(q.bkash_number))}</div>
+      <button class="copy-btn" id="bk-copy">COPY</button>
+    </div>
+    <div class="dim small" style="margin-top:8px">This amount is fixed for you for 1 hour.</div>
+  </div>
+  <div class="card">
+    <div style="font-weight:700;font-size:17px">How to pay</div>
+    <div class="dim" style="margin-top:6px">1. Open the bKash app — tap Send Money</div>
+    <div class="dim" style="margin-top:5px">2. Enter the number above and amount ${bkTaka(q.taka_amount)}</div>
+    <div class="dim" style="margin-top:5px">3. After sending, copy the TrxID from bKash</div>
+    <div class="dim" style="margin-top:5px">4. Paste it below and tap Submit</div>
+  </div>
+  <div class="card">
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700;margin-bottom:8px">TRANSACTION ID (TRXID)</div>
+    <input class="input" id="bk-trx" placeholder="e.g. 9HX7K2LM4P" autocomplete="off">
+    <div class="dim small" style="letter-spacing:1.2px;font-weight:700;margin:12px 0 8px">YOUR BKASH NUMBER</div>
+    <input class="input" id="bk-sender" placeholder="01XXXXXXXXX" autocomplete="off" inputmode="tel">
+    <div class="error" id="bk-err" hidden style="margin-top:12px"></div>
+    <button class="btn" id="bk-submit" disabled style="margin-top:14px;background:linear-gradient(180deg,#F45096,#C40E60);color:#fff;box-shadow:0 4px 0 #7A0A41,0 8px 16px rgba(0,0,0,.4);font-size:17px">SUBMIT FOR APPROVAL</button>
+    <div class="dim small center" style="margin-top:10px">After you submit, the admin checks and approves — your plan activates right after approval.</div>
+  </div>
+  ${payBackHtml}`;
+  wirePayBack(box);
+  box.querySelector('#bk-copy').onclick = async () =>
+    toast(await copyText(q.bkash_number) ? 'bKash number copied' : 'Could not copy');
+  const trxIn = box.querySelector('#bk-trx');
+  const senderIn = box.querySelector('#bk-sender');
+  const submit = box.querySelector('#bk-submit');
+  const err = box.querySelector('#bk-err');
+  const sync = () => {
+    const cleaned = trxIn.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleaned !== trxIn.value) trxIn.value = cleaned;
+    submit.disabled = !(trxIn.value.length >= 8 && senderIn.value.trim().length >= 11);
+  };
+  trxIn.addEventListener('input', sync);
+  senderIn.addEventListener('input', sync);
+  submit.onclick = async () => {
+    submit.disabled = true; submit.textContent = 'SUBMITTING…';
+    err.hidden = true;
+    const r = await Pay.bkashClaim(planCode, trxIn.value.trim(), senderIn.value.trim()).catch(() => null);
+    if (r && r.ok) {
+      renderBkashStatus(box, planCode, { claim: {
+        id: r.claim_id, plan_code: r.plan_code, taka_amount: r.taka_amount,
+        rate_bdt: r.rate_bdt, trxid: r.trxid, sender_number: r.sender_number,
+        status: 'pending', created_utc: r.created_utc, decided_utc: 0 },
+        license_active: false, license_expires_utc: 0 });
+      return;
+    }
+    submit.disabled = false; submit.textContent = 'SUBMIT FOR APPROVAL';
+    const code = r && r.error;
+    if (code === 'CLAIM_ALREADY_OPEN') { renderBkashPay(box, planCode); return; }
+    if (code === 'QUOTE_EXPIRED') {
+      toast('The price was refreshed — check the amount and submit again.');
+      renderBkashQuote(box, planCode);
+      return;
+    }
+    err.textContent = code === 'INVALID_TRXID'
+      ? 'That Transaction ID does not look right. Copy it exactly from bKash (10 letters/digits).'
+      : code === 'INVALID_SENDER_NUMBER'
+        ? 'Enter the bKash number you sent the money from.'
+        : code === 'DUPLICATE_TRXID'
+          ? 'This transaction ID has already been used. If this is your payment, contact the admin on WhatsApp.'
+          : 'Could not submit. Check your internet and try again.';
+    err.hidden = false;
+  };
+}
+function renderBkashStatus(box, planCode, st) {
+  stopPayTimers();
+  window._payOpen = true;
+  const c = st.claim || {};
+  const p = planOf(c.plan_code || planCode);
+  if (c.status === 'approved' || st.license_active) {
+    box.innerHTML = `
+    <div class="card">
+      <div class="lic-status" style="font-size:20px;text-align:center">✅ Approved — your plan is Active</div>
+      ${st.license_expires_utc ? `<div class="dim center">Valid until ${fmtDay(st.license_expires_utc * 1000)}</div>` : ''}
+      <button class="btn btn-primary" id="pay-done" style="margin-top:14px">DONE</button>
+    </div>`;
+    box.querySelector('#pay-done').onclick = async () => {
+      await License.check().catch(() => {});
+      backToLicense(box);
+    };
+    return;
+  }
+  if (c.status === 'rejected') {
+    const msg = encodeURIComponent('Hello, my Family Call bKash payment was not approved.\nMy Device ID: ' + deviceId() + '\nTrxID: ' + (c.trxid || ''));
+    box.innerHTML = `
+    <div class="card">
+      <div class="lic-status" style="font-size:20px;text-align:center">❌ This payment could not be approved</div>
+      <div class="dim center">If you believe this is a mistake, message the admin on WhatsApp with your TrxID.</div>
+      <a class="btn btn-surface" style="margin-top:12px;text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/${FC.whatsappNumber}?text=${msg}">MESSAGE ON WHATSAPP</a>
+      <button class="btn btn-primary" id="bk-again" style="margin-top:10px">PAY AGAIN</button>
+    </div>
+    ${payBackHtml}`;
+    wirePayBack(box);
+    box.querySelector('#bk-again').onclick = () => renderBkashQuote(box, c.plan_code || planCode);
+    return;
+  }
+  box.innerHTML = `
+  <div class="card">
+    <div class="lic-status" style="font-size:20px;text-align:center">⏳ Waiting for approval…</div>
+    <div class="dim" style="margin-top:8px">Plan: ${esc(p.name)}<br>Amount: ${bkTaka(c.taka_amount)}<br>TrxID: ${esc(c.trxid || '')}<br>From: ${esc(c.sender_number || '')}<br>Submitted: ${c.created_utc ? fmtDateTime(c.created_utc * 1000) : ''}</div>
+    <div class="dim center" style="margin-top:10px">The admin has been notified. Your plan activates as soon as he approves — usually within a short time.</div>
+  </div>
+  ${payBackHtml}`;
+  wirePayBack(box);
+  window._payPoll = setInterval(async () => {
+    const s2 = await Pay.bkashStatus().catch(() => null);
+    if (!s2 || !s2.ok || !window._payOpen) return;
+    if (s2.claim && s2.claim.status !== 'pending') renderBkashStatus(box, planCode, s2);
+    else if (s2.license_active) renderBkashStatus(box, planCode, s2);
+  }, 30000);
 }
 
 /* ================= ALERTS (AlertsActivity.kt / events) ================= */

@@ -11,7 +11,8 @@ const FC = {
     localStorage.getItem('fc_server_base') ||
     'https://parent-monitor-server-test.onrender.com').replace(/\/+$/, ''),
   licenseApi: 'https://crdigitalnetwork.com/fc-license/api.php',
-  contactUrl: 'https://crdigitalnetwork.com/contact',       // Config.kt LICENSE_CONTACT_URL
+  /* No website contact route: removed 2026-12-03 (owner order) —
+     WhatsApp below is the only contact route on the license page. */
   whatsappNumber: '8801713439594',                          // Config.kt SUPPORT_WHATSAPP_NUMBER
   clientVersion: 'web-1.0',
   versionCode: 1,

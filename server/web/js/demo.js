@@ -124,6 +124,72 @@ const Demo = (() => {
         update: { latestCode: 45, apkUrl: 'https://example.com/FamilyCall.apk', note: 'Bug fixes and a faster connection.' },
         updateAvailable: true };
     },
+    /* Payment actions (fc-license api.php shapes — PAYMENTS-APP-SPEC /
+       BKASH-APP-SPEC). Demo orders never settle on their own: the USDT
+       status stays "waiting" and a submitted bKash claim stays
+       "pending", so both screens can be reviewed end-to-end. */
+    payAction(body) {
+      const prices = { M1: 10, M3: 24, M6: 43, Y1: 69 };
+      const labels = { M1: '1 Month', M3: '3 Months', M6: '6 Months', Y1: '1 Year' };
+      const nowS = Math.floor(Date.now() / 1000);
+      switch (body.action) {
+        case 'pay_create': {
+          const price = prices[body.plan];
+          if (!price) return { ok: false, error: 'INVALID_PLAN' };
+          Demo._payOrder = { id: 12, plan: body.plan, amount: price + '.37' };
+          return { ok: true, order_id: 12, device_id: body.device_id,
+            plan_code: body.plan, plan_label: labels[body.plan],
+            base_usd: String(price), amount: price + '.37',
+            address: '0x0058af0c2aec9e514de91521a415ad336910a69d',
+            network: 'BEP20', status: 'waiting',
+            created_utc: nowS, expires_utc: nowS + 3 * 3600,
+            server_time_utc: nowS };
+        }
+        case 'pay_status': {
+          const o = Demo._payOrder || { id: body.order_id, plan: 'M3', amount: '24.37' };
+          return { ok: true, order_id: o.id, device_id: body.device_id,
+            plan_code: o.plan, amount: o.amount, status: 'waiting',
+            paid: false, txid: '', paid_utc: 0, license_active: false,
+            license_expires_utc: 0, expires_utc: nowS + 3 * 3600,
+            server_time_utc: nowS };
+        }
+        case 'bkash_quote': {
+          const price = prices[body.plan];
+          if (!price) return { ok: false, error: 'INVALID_PLAN' };
+          const taka = Math.round(price * 131.60 / 10) * 10;
+          return { ok: true, bkash_number: '01713439594',
+            device_id: body.device_id, plan_code: body.plan,
+            plan_label: labels[body.plan], price_usd: String(price),
+            rate_bdt: '131.60', taka_amount: taka,
+            created_utc: nowS, expires_utc: nowS + 3600,
+            server_time_utc: nowS };
+        }
+        case 'bkash_claim': {
+          const trxid = String(body.trxid || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (trxid.length < 8 || trxid.length > 12)
+            return { ok: false, error: 'INVALID_TRXID' };
+          if (!/^01[3-9]\d{8}$/.test(String(body.sender_number || '').replace(/^\+880/, '0')))
+            return { ok: false, error: 'INVALID_SENDER_NUMBER' };
+          if (Demo._bkClaim && Demo._bkClaim.status === 'pending')
+            return { ok: false, error: 'CLAIM_ALREADY_OPEN' };
+          const price = prices[body.plan] || 24;
+          Demo._bkClaim = { id: 7, plan_code: body.plan,
+            taka_amount: Math.round(price * 131.60 / 10) * 10,
+            rate_bdt: '131.60', trxid, sender_number: body.sender_number,
+            status: 'pending', created_utc: nowS, decided_utc: 0 };
+          return { ok: true, claim_id: 7, device_id: body.device_id,
+            plan_code: body.plan, taka_amount: Demo._bkClaim.taka_amount,
+            rate_bdt: '131.60', trxid, sender_number: body.sender_number,
+            status: 'pending', created_utc: nowS, server_time_utc: nowS };
+        }
+        case 'bkash_status':
+          return { ok: true, device_id: body.device_id,
+            claim: Demo._bkClaim || null, license_active: false,
+            license_expires_utc: 0, server_time_utc: nowS };
+        default:
+          return { ok: false, error: 'unknown_action' };
+      }
+    },
     hubStart(hub) { hub.connected = true; setTimeout(() => hub.emit('_open', {}), 60); },
     hubStop(hub) { hub.connected = false; },
     hubSend(hub, obj) {

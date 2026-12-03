@@ -890,11 +890,15 @@ route('/license', async () => {
 /* Owner-final plan prices (2026-12-03) — shown as a price list on the
    license page and carried in the WhatsApp activation message. */
 const FC_PLANS = [
-  { code: 'M1', name: '1 Month', days: '30 days', price: '$10', perMonth: '$10/month', save: 0, perYear: '$120/year', bg: '#1E40AF' },
-  { code: 'M3', name: '3 Months', days: '90 days', price: '$24', perMonth: '$8/month', save: 20, perYear: '$96/year', bg: '#047857' },
-  { code: 'M6', name: '6 Months', days: '180 days', price: '$43', perMonth: '$7.17/month', save: 28, perYear: '$86/year', bg: '#6D28D9' },
-  { code: 'Y1', name: '1 Year', days: '365 days', price: '$69', perMonth: '$5.75/month', save: 43, perYear: '$69/year', best: true, bg: '#C9A227', dark: true },
+  { code: 'M1', name: '1 Month', days: '30 days', usd: 10, price: '$10', perMonth: '$10/month', save: 0, perYear: '$120/year', bg: '#1E40AF' },
+  { code: 'M3', name: '3 Months', days: '90 days', usd: 24, price: '$24', perMonth: '$8/month', save: 20, perYear: '$96/year', bg: '#047857' },
+  { code: 'M6', name: '6 Months', days: '180 days', usd: 43, price: '$43', perMonth: '$7.17/month', save: 28, perYear: '$86/year', bg: '#6D28D9' },
+  { code: 'Y1', name: '1 Year', days: '365 days', usd: 69, price: '$69', perMonth: '$5.75/month', save: 43, perYear: '$69/year', best: true, bg: '#C9A227', dark: true },
 ];
+/* Owner-fixed bKash rate (2026-12-03): ৳127 per $1, no live fetch.
+   Taka figures are the exact products usd × 127 — never rounded. */
+const FC_BKASH_RATE = 127;
+const planBkash = p => 'bKash ৳' + (p.usd * FC_BKASH_RATE).toLocaleString('en-US');
 function planRowsHtml() {
   const box = p => {
     const main = p.dark ? '#1A1405' : '#FFFFFF';
@@ -907,6 +911,7 @@ function planRowsHtml() {
       </div>
       <div style="font-size:12px;color:${dim}">${p.days}</div>
       <div style="font-size:22px;font-weight:700;padding-top:4px">${p.price}</div>
+      <div style="font-size:13px;font-weight:700;padding-top:1px">${planBkash(p)}</div>
       <div style="font-size:12.5px;color:${dim}">${p.perMonth}</div>
       <div style="font-size:12.5px;font-weight:700;color:${p.save ? main : dim}">${p.save ? 'SAVE ' + p.save + '%' : 'No saving'}</div>
       <div style="font-size:12.5px;color:${dim}">${p.perYear}</div>
@@ -1060,7 +1065,11 @@ async function renderUsdtPay(box, planCode) {
   wirePayBack(box);
   const o = await Pay.create(planCode).catch(() => null);
   if (!window._payOpen) return;
-  if (!o || !o.ok) {
+  /* Same field defect as bKash: validate the order payload (real
+     amount + plausible 0x address) before rendering the pay screen. */
+  const oOk = o && o.ok && Number(o.amount) > 0 &&
+    /^0x[0-9a-fA-F]{40}$/.test(String(o.address || ''));
+  if (!oOk) {
     box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
       <div class="dim">Could not create the payment. Check your internet and try again.</div>
       <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
@@ -1172,15 +1181,22 @@ async function renderBkashPay(box, planCode) {
 async function renderBkashQuote(box, planCode) {
   stopPayTimers();
   window._payOpen = true;
-  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Getting the current rate…</div></div>${payBackHtml}`;
+  box.innerHTML = `<div class="card"><div class="status-line"><span class="spinner"></span> Loading payment details…</div></div>${payBackHtml}`;
   wirePayBack(box);
   const q = await Pay.bkashQuote(planCode).catch(() => null);
   if (!window._payOpen) return;
-  if (!q || !q.ok) {
+  /* Field defect (owner, 2026-12-03): an outdated panel answers
+     bkash_quote with a plain license-check JSON — ok:true but no
+     quote fields. Never render a quote screen from an unvalidated
+     payload: taka 0 and a COPY button copying "undefined" is worse
+     than an honest error card. */
+  const qOk = q && q.ok && Number(q.taka_amount) > 0 &&
+    /^01\d{9}$/.test(String(q.bkash_number || '').replace(/\D/g, ''));
+  if (!qOk) {
     const rate = q && q.error === 'RATE_UNAVAILABLE';
     box.innerHTML = `<div class="card"><div class="lic-status">Could not continue</div>
       <div class="dim">${rate
-        ? 'Could not get the current dollar rate. Try again in a few minutes — the USDT option still works.'
+        ? 'bKash payments are briefly unavailable. Try again in a few minutes — the USDT option still works.'
         : 'Could not load the payment details. Check your internet and try again.'}</div>
       <button class="btn btn-primary" id="pay-retry" style="margin-top:12px">TRY AGAIN</button></div>${payBackHtml}`;
     wirePayBack(box);
@@ -1205,7 +1221,7 @@ async function renderBkashQuote(box, planCode) {
       <div style="flex:1;font-size:36px;font-weight:800">${bkTaka(q.taka_amount)}</div>
       <div style="font-size:20px;font-weight:800;color:#FF6EAA">bKash</div>
     </div>
-    <div class="dim small" style="margin-top:2px">Binance rate: $1 = ৳${esc(q.rate_bdt)}</div>
+    <div class="dim small" style="margin-top:2px">Rate: $1 = ৳${FC_BKASH_RATE} (fixed rate)</div>
     <div class="dim small" style="margin-top:12px">Send Money to this number:</div>
     <div class="devid-row" style="margin-top:4px">
       <div style="flex:1;font-size:21px;font-weight:800;color:#F5D67B;font-family:monospace">${esc(bkGroupNum(q.bkash_number))}</div>
@@ -1409,6 +1425,18 @@ route('/settings', async () => {
     } catch (_) { /* alerts entry is best-effort */ }
   })();
 });
+
+/* ============ fixed-size lock (owner, 2026-12-03) ============
+   The app renders at one fixed size on mobile: no pinch zoom, no
+   double-tap zoom, no rubber-band scaling. One-finger scrolling is
+   deliberately untouched — only multi-touch moves are blocked. */
+(function lockZoom() {
+  document.addEventListener('gesturestart', e => e.preventDefault());
+  document.addEventListener('touchmove', e => {
+    if (e.touches.length > 1) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('dblclick', e => e.preventDefault());
+})();
 
 /* ================= boot ================= */
 (function boot() {

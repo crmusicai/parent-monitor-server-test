@@ -156,11 +156,12 @@ const Demo = (() => {
         case 'bkash_quote': {
           const price = prices[body.plan];
           if (!price) return { ok: false, error: 'INVALID_PLAN' };
-          const taka = Math.round(price * 131.60 / 10) * 10;
+          /* Owner-fixed rate 2026-12-03: ৳127/$1, exact product. */
+          const taka = price * 127;
           return { ok: true, bkash_number: '01713439594',
             device_id: body.device_id, plan_code: body.plan,
             plan_label: labels[body.plan], price_usd: String(price),
-            rate_bdt: '131.60', taka_amount: taka,
+            rate_bdt: '127', taka_amount: taka,
             created_utc: nowS, expires_utc: nowS + 3600,
             server_time_utc: nowS };
         }
@@ -174,12 +175,12 @@ const Demo = (() => {
             return { ok: false, error: 'CLAIM_ALREADY_OPEN' };
           const price = prices[body.plan] || 24;
           Demo._bkClaim = { id: 7, plan_code: body.plan,
-            taka_amount: Math.round(price * 131.60 / 10) * 10,
-            rate_bdt: '131.60', trxid, sender_number: body.sender_number,
+            taka_amount: price * 127,
+            rate_bdt: '127', trxid, sender_number: body.sender_number,
             status: 'pending', created_utc: nowS, decided_utc: 0 };
           return { ok: true, claim_id: 7, device_id: body.device_id,
             plan_code: body.plan, taka_amount: Demo._bkClaim.taka_amount,
-            rate_bdt: '131.60', trxid, sender_number: body.sender_number,
+            rate_bdt: '127', trxid, sender_number: body.sender_number,
             status: 'pending', created_utc: nowS, server_time_utc: nowS };
         }
         case 'bkash_status':

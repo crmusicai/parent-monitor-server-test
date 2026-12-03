@@ -499,7 +499,7 @@ route('/data', async (params) => {
       section = t.dataset.tab; state.items = []; state.page = 0; paint(); load(0);
     });
     app.querySelector('#d-retry').onclick = () => { state.items = []; load(0); };
-    app.querySelector('#d-pdf').onclick = () => exportPdf(section, state.items, childName);
+    app.querySelector('#d-pdf').onclick = () => exportPdf(section, childId, childName);
     app.querySelector('#d-more').onclick = () => load(state.page + 1);
     if (section === 'gallery') app.querySelector('#d-pdf').hidden = true;
   }
@@ -645,8 +645,28 @@ async function viewPhoto(childId, item) {
   }
 }
 
-/* Part D exports: a clean PDF of the FULL fetched list. */
-function exportPdf(section, items, childName) {
+/* Part D exports: a clean PDF of the COMPLETE list (owner order
+   2026-12-03: every entry, A to Z — the export used to iterate only
+   the pages the user had happened to load with "Load more", silently
+   dropping the rest). The export now pages through the child itself
+   until hasMore is false. The 500-page stop (50,000 entries) is a
+   memory safety valve, far beyond any real phone's lists. */
+async function exportPdf(section, childId, childName) {
+  if (section !== 'contacts' && section !== 'calls' && section !== 'sms') {
+    toast('PDF is available on Contacts, Call List and SMS'); return;
+  }
+  let items = [];
+  try {
+    toast('Preparing PDF…');
+    for (let page = 0; page < 500; page++) {
+      const res = await Hub.dataRequest({
+        childId, section, page,
+        onStatus: (kind) => { if (kind === 'pending') toast('Waking the phone…'); }
+      });
+      items.push(...res.items);
+      if (!res.hasMore) break;
+    }
+  } catch (e) { toast(dataErrorText(e.message)); return; }
   if (!items.length) { toast('Nothing to export yet'); return; }
   const gen = 'Family Call — ' + (childName || '') + ' — ' + fmtDay(Date.now());
   let pdf;
@@ -669,7 +689,7 @@ function exportPdf(section, items, childName) {
       rows: items.map(s => [s.type === 'sent' ? 'Sent' : 'Received', s.address || '',
         fmtDateTime(s.date), s.body || '']),
       colX: [42, 102, 222, 332], colW: [55, 115, 105, 220] });
-  } else { toast('PDF is available on Contacts, Call List and SMS'); return; }
+  }
   downloadBlob(pdf, section + '-export.pdf');
   if (!FC.inShell()) toast('PDF downloaded');
 }

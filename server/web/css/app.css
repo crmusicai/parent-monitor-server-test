@@ -105,6 +105,7 @@ a{color:var(--accent)}
 .orb:active .ball{transform:scale(.95)}
 .orb .ball svg{width:34px;height:34px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.3))}
 .orb .lbl{font-size:14.5px;color:var(--tile-label);font-weight:600}
+.orb .orb-sub{font-size:11.5px;color:var(--gold);font-weight:700;margin-top:-3px;letter-spacing:.3px}
 .orb .lock{position:absolute;top:-3px;right:-3px;width:26px;height:26px;border-radius:50%;background:#0D1220;
   border:1.5px solid var(--gold);display:flex;align-items:center;justify-content:center}
 .orb .lock svg{width:14px;height:14px;filter:none}

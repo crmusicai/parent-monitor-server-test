@@ -128,6 +128,12 @@ a{color:var(--accent)}
 .btn-3d{margin-top:13px;background:linear-gradient(180deg,var(--gold-hi),var(--gold-lo));color:#231A02;
   box-shadow:0 4px 0 var(--gold-edge),0 8px 16px rgba(0,0,0,.4)}
 .btn-3d:active{transform:translateY(2px);box-shadow:0 2px 0 var(--gold-edge)}
+/* Settings page: License & Activation — the signature raised 3D gold button
+   (same language as .btn-3d) so it stands out from the flat navy buttons. */
+.btn-license3d{background:linear-gradient(180deg,var(--gold-hi),var(--gold-lo));color:#231A02;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 0 var(--gold-edge),0 8px 16px rgba(0,0,0,.4)}
+.btn-license3d:active{transform:translateY(2px);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 0 var(--gold-edge)}
 .popup .ok-btn{margin-top:13px}
 
 /* ---------- modal / sheets ---------- */

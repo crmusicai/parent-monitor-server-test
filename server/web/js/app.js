@@ -1475,7 +1475,7 @@ route('/settings', async () => {
       <div class="kv"><span class="k">Device ID</span><span class="v">${esc(deviceId())}</span></div>
       <div class="kv"><span class="k">Server</span><span class="v">${esc(FC.serverBase.replace('https://', ''))}</span></div>
     </div>
-    <button class="btn btn-surface" style="margin-top:16px" data-go="/license">License & Activation</button>
+    <button class="btn btn-license3d" style="margin-top:16px" data-go="/license">License & Activation</button>
     <button class="btn btn-surface" style="margin-top:12px" data-go="/chats">Chats</button>
     <div id="set-alerts"></div>
     <div id="set-remove"></div>
